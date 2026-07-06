@@ -1,0 +1,981 @@
+import React, { useState, useEffect, useRef, useMemo } from "react";
+
+/* ------------------------------------------------------------------ */
+/*  KEPT — a closet for what you want                                  */
+/*  Physical-first wishlist: snap it in the store, keep it, share it.  */
+/*  Working name: "Kept" (placeholder — naming TBD)                    */
+/* ------------------------------------------------------------------ */
+
+const C = {
+  bone: "#F6F4EE",
+  ink: "#1B1A16",
+  loden: "#4C5443",
+  line: "#DED9CD",
+  muted: "#8C877B",
+  card: "#FCFBF7",
+};
+
+const FONTS = `@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400;1,500&family=Karla:wght@400;500;600&display=swap');`;
+
+const SEED_STORES = [
+  { name: "John Derian", hood: "East Village", addr: "6 E 2nd St" },
+  { name: "Roman and Williams Guild", hood: "SoHo", addr: "53 Howard St" },
+  { name: "La Garçonne", hood: "Tribeca", addr: "465 Greenwich St" },
+  { name: "Bode", hood: "LES", addr: "58 Hester St" },
+  { name: "Aimé Leon Dore", hood: "Nolita", addr: "214 Mulberry St" },
+  { name: "McNally Jackson", hood: "Nolita", addr: "52 Prince St" },
+  { name: "Dashwood Books", hood: "NoHo", addr: "33 Bond St" },
+  { name: "Le Labo", hood: "Nolita", addr: "233 Elizabeth St" },
+  { name: "Sézane", hood: "Nolita", addr: "254 Elizabeth St" },
+  { name: "The Row", hood: "UES", addr: "17 E 71st St" },
+  { name: "Khaite", hood: "SoHo", addr: "165 Mercer St" },
+  { name: "Casa Magazines", hood: "West Village", addr: "22 8th Ave" },
+  { name: "Goods for the Study", hood: "West Village", addr: "50 W 8th St" },
+  { name: "Coming Soon", hood: "LES", addr: "53 Canal St" },
+  { name: "Beacon's Closet", hood: "Greenpoint", addr: "74 Guernsey St" },
+  { name: "Front General Store", hood: "Dumbo", addr: "143 Front St" },
+];
+
+const HOOD_POS = {
+  UES: [136, 118],
+  "West Village": [103, 243],
+  NoHo: [121, 248],
+  "East Village": [136, 248],
+  Nolita: [121, 264],
+  SoHo: [110, 272],
+  LES: [136, 270],
+  Tribeca: [105, 288],
+  Dumbo: [162, 318],
+  Williamsburg: [187, 273],
+  Greenpoint: [193, 238],
+  Elsewhere: [230, 130],
+};
+
+const WANT_LABELS = { 1: "passing", 2: "persistent", 3: "consuming" };
+const STORAGE_KEY = "kept-closet-v1";
+
+/* ---------- helpers ---------- */
+
+const daysSince = (iso) => {
+  const d = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+  return d < 0 ? 0 : d;
+};
+
+const compressImage = (file, maxDim = 900) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+
+/* ---------- small pieces ---------- */
+
+const Eyebrow = ({ children, color = C.muted, style = {} }) => (
+  <div
+    style={{
+      fontFamily: "Karla, sans-serif",
+      fontSize: 10,
+      letterSpacing: "0.18em",
+      textTransform: "uppercase",
+      color,
+      ...style,
+    }}
+  >
+    {children}
+  </div>
+);
+
+const WantDots = ({ level, size = 5 }) => (
+  <div style={{ display: "flex", gap: 3, alignItems: "center" }}>
+    {[1, 2, 3].map((n) => (
+      <span
+        key={n}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: "50%",
+          background: n <= level ? C.ink : "transparent",
+          border: `1px solid ${n <= level ? C.ink : C.line}`,
+          display: "inline-block",
+        }}
+      />
+    ))}
+  </div>
+);
+
+/* The aging line — the waiting-room mechanic made visible */
+const AgingLine = ({ days }) => {
+  const pct = Math.min(1, days / 30);
+  const earned = days >= 30;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ height: 1, background: C.line, position: "relative" }}>
+        <div
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            height: 1,
+            width: `${pct * 100}%`,
+            background: earned ? C.loden : C.ink,
+            transition: "width 0.6s ease",
+          }}
+        />
+      </div>
+      <div
+        style={{
+          fontFamily: "Karla, sans-serif",
+          fontSize: 9,
+          letterSpacing: "0.12em",
+          textTransform: "uppercase",
+          color: earned ? C.loden : C.muted,
+          marginTop: 4,
+        }}
+      >
+        {earned ? `Still wanting — ${days} days` : `Day ${days} of 30`}
+      </div>
+    </div>
+  );
+};
+
+/* ---------- the tag card (signature element) ---------- */
+
+const TagCard = ({ item, onOpen, gifterMode, onClaim }) => {
+  const days = daysSince(item.savedAt);
+  const claimed = !!item.claimedBy;
+  return (
+    <div
+      onClick={() => !gifterMode && onOpen(item)}
+      style={{
+        background: C.card,
+        border: `1px solid ${C.line}`,
+        cursor: gifterMode ? "default" : "pointer",
+        position: "relative",
+        opacity: gifterMode && claimed ? 0.45 : 1,
+        transition: "opacity 0.3s",
+      }}
+    >
+      {/* punched hole */}
+      <div
+        style={{
+          position: "absolute",
+          top: 8,
+          left: "50%",
+          transform: "translateX(-50%)",
+          width: 7,
+          height: 7,
+          borderRadius: "50%",
+          background: C.bone,
+          border: `1px solid ${C.line}`,
+          zIndex: 2,
+        }}
+      />
+      <div style={{ padding: "20px 12px 12px" }}>
+        <div
+          style={{
+            width: "100%",
+            aspectRatio: "3/4",
+            background: C.bone,
+            overflow: "hidden",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          {item.photo ? (
+            <img
+              src={item.photo}
+              alt={item.note || "kept item"}
+              style={{ width: "100%", height: "100%", objectFit: "cover", filter: gifterMode && claimed ? "grayscale(1)" : "none" }}
+            />
+          ) : (
+            <span style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", color: C.muted }}>no photo</span>
+          )}
+        </div>
+        <div style={{ marginTop: 10 }}>
+          <Eyebrow color={C.ink}>{item.store}</Eyebrow>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "baseline",
+              marginTop: 4,
+            }}
+          >
+            <span style={{ fontFamily: "Cormorant Garamond, serif", fontSize: 15, fontStyle: "italic", color: C.muted }}>
+              {item.hood}
+            </span>
+            {item.price && (
+              <span style={{ fontFamily: "Karla, sans-serif", fontSize: 12, fontWeight: 600, color: C.ink }}>
+                ${item.price}
+              </span>
+            )}
+          </div>
+          {!gifterMode && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+              <WantDots level={item.want} />
+            </div>
+          )}
+          {!gifterMode && <AgingLine days={days} />}
+          {gifterMode &&
+            (claimed ? (
+              <div
+                style={{
+                  marginTop: 10,
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  textTransform: "uppercase",
+                  color: C.muted,
+                  textAlign: "center",
+                  padding: "8px 0",
+                  borderTop: `1px solid ${C.line}`,
+                }}
+              >
+                Spoken for
+              </div>
+            ) : (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClaim(item.id);
+                }}
+                style={{
+                  marginTop: 10,
+                  width: "100%",
+                  padding: "9px 0",
+                  background: C.loden,
+                  color: C.bone,
+                  border: "none",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.16em",
+                  textTransform: "uppercase",
+                  cursor: "pointer",
+                }}
+              >
+                Claim this gift
+              </button>
+            ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- capture flow ---------- */
+
+const CaptureFlow = ({ stores, onSave, onClose }) => {
+  const [step, setStep] = useState(1);
+  const [photo, setPhoto] = useState(null);
+  const [store, setStore] = useState(null);
+  const [query, setQuery] = useState("");
+  const [customHood, setCustomHood] = useState("Elsewhere");
+  const [price, setPrice] = useState("");
+  const [note, setNote] = useState("");
+  const [want, setWant] = useState(2);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef(null);
+
+  const filtered = useMemo(() => {
+    const q = query.toLowerCase();
+    return stores.filter((s) => s.name.toLowerCase().includes(q) || s.hood.toLowerCase().includes(q));
+  }, [query, stores]);
+
+  const handleFile = async (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setBusy(true);
+    try {
+      const data = await compressImage(f);
+      setPhoto(data);
+      setStep(2);
+    } catch {
+      // keep it quiet; user can retry
+    }
+    setBusy(false);
+  };
+
+  const inputStyle = {
+    width: "100%",
+    padding: "12px 14px",
+    background: C.card,
+    border: `1px solid ${C.line}`,
+    fontFamily: "Karla, sans-serif",
+    fontSize: 14,
+    color: C.ink,
+    outline: "none",
+    boxSizing: "border-box",
+  };
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: C.bone,
+        zIndex: 50,
+        overflowY: "auto",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: "18px 20px",
+          borderBottom: `1px solid ${C.line}`,
+        }}
+      >
+        <Eyebrow color={C.ink}>Keep something — {step} / 3</Eyebrow>
+        <button
+          onClick={onClose}
+          style={{
+            background: "none",
+            border: "none",
+            fontFamily: "Karla, sans-serif",
+            fontSize: 11,
+            letterSpacing: "0.14em",
+            textTransform: "uppercase",
+            color: C.muted,
+            cursor: "pointer",
+          }}
+        >
+          Close
+        </button>
+      </div>
+
+      <div style={{ padding: 20, flex: 1, maxWidth: 480, width: "100%", margin: "0 auto", boxSizing: "border-box" }}>
+        {step === 1 && (
+          <div>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+              The photo is the record.
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.6, margin: "0 0 24px" }}>
+              You're standing in front of it. Snap it — tag included if you can.
+            </p>
+            <input ref={fileRef} type="file" accept="image/*" capture="environment" onChange={handleFile} style={{ display: "none" }} />
+            <button
+              onClick={() => fileRef.current?.click()}
+              disabled={busy}
+              style={{
+                width: "100%",
+                padding: "60px 0",
+                background: C.card,
+                border: `1px dashed ${C.muted}`,
+                fontFamily: "Cormorant Garamond, serif",
+                fontStyle: "italic",
+                fontSize: 20,
+                color: C.ink,
+                cursor: "pointer",
+              }}
+            >
+              {busy ? "Keeping…" : "Take the photo"}
+            </button>
+          </div>
+        )}
+
+        {step === 2 && (
+          <div>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+              Where are you?
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.6, margin: "0 0 16px" }}>
+              In the full app this is automatic — you're standing in the store. For now, one tap.
+            </p>
+            <input
+              style={inputStyle}
+              placeholder="Search stores or neighborhoods"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <div style={{ marginTop: 12, maxHeight: 300, overflowY: "auto", border: `1px solid ${C.line}` }}>
+              {filtered.map((s) => (
+                <button
+                  key={s.name}
+                  onClick={() => {
+                    setStore(s);
+                    setStep(3);
+                  }}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    width: "100%",
+                    padding: "13px 14px",
+                    background: C.card,
+                    border: "none",
+                    borderBottom: `1px solid ${C.line}`,
+                    cursor: "pointer",
+                    textAlign: "left",
+                  }}
+                >
+                  <span style={{ fontFamily: "Karla, sans-serif", fontSize: 14, fontWeight: 500, color: C.ink }}>{s.name}</span>
+                  <span style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 14, color: C.muted }}>
+                    {s.hood}
+                  </span>
+                </button>
+              ))}
+              {query && !filtered.some((s) => s.name.toLowerCase() === query.toLowerCase()) && (
+                <div style={{ padding: 14, background: C.card }}>
+                  <div style={{ fontFamily: "Karla, sans-serif", fontSize: 12, color: C.muted, marginBottom: 8 }}>
+                    Add "{query}" as a new store:
+                  </div>
+                  <select
+                    value={customHood}
+                    onChange={(e) => setCustomHood(e.target.value)}
+                    style={{ ...inputStyle, marginBottom: 8 }}
+                  >
+                    {Object.keys(HOOD_POS).map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={() => {
+                      setStore({ name: query, hood: customHood, addr: "" });
+                      setStep(3);
+                    }}
+                    style={{
+                      width: "100%",
+                      padding: "11px 0",
+                      background: C.ink,
+                      color: C.bone,
+                      border: "none",
+                      fontFamily: "Karla, sans-serif",
+                      fontSize: 11,
+                      letterSpacing: "0.14em",
+                      textTransform: "uppercase",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Add store
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {step === 3 && (
+          <div>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+              Ten seconds of detail.
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, margin: "0 0 20px" }}>
+              {store?.name} — {store?.hood}
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <input
+                style={inputStyle}
+                placeholder="Price (optional)"
+                inputMode="numeric"
+                value={price}
+                onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+              />
+              <input
+                style={inputStyle}
+                placeholder="Size, color, a note to yourself (optional)"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+              />
+              <div>
+                <Eyebrow style={{ marginBottom: 8 }}>How much do you want it</Eyebrow>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {[1, 2, 3].map((n) => (
+                    <button
+                      key={n}
+                      onClick={() => setWant(n)}
+                      style={{
+                        flex: 1,
+                        padding: "10px 0",
+                        background: want === n ? C.ink : C.card,
+                        color: want === n ? C.bone : C.muted,
+                        border: `1px solid ${want === n ? C.ink : C.line}`,
+                        fontFamily: "Cormorant Garamond, serif",
+                        fontStyle: "italic",
+                        fontSize: 15,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {WANT_LABELS[n]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                onClick={() =>
+                  onSave({
+                    id: `item_${Date.now()}`,
+                    photo,
+                    store: store.name,
+                    hood: store.hood,
+                    addr: store.addr || "",
+                    price,
+                    note,
+                    want,
+                    savedAt: new Date().toISOString(),
+                    claimedBy: null,
+                  })
+                }
+                style={{
+                  marginTop: 8,
+                  width: "100%",
+                  padding: "15px 0",
+                  background: C.ink,
+                  color: C.bone,
+                  border: "none",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 12,
+                  letterSpacing: "0.18em",
+                  textTransform: "uppercase",
+                  cursor: "pointer",
+                }}
+              >
+                Keep it
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+/* ---------- map view ---------- */
+
+const MapView = ({ items, onPickHood }) => {
+  const counts = useMemo(() => {
+    const m = {};
+    items.forEach((i) => {
+      const h = HOOD_POS[i.hood] ? i.hood : "Elsewhere";
+      m[h] = (m[h] || 0) + 1;
+    });
+    return m;
+  }, [items]);
+
+  return (
+    <div style={{ padding: "10px 0 30px" }}>
+      <div style={{ textAlign: "center", marginBottom: 4 }}>
+        <Eyebrow>Your desire, plotted</Eyebrow>
+      </div>
+      <svg viewBox="0 0 300 380" style={{ width: "100%", maxWidth: 380, display: "block", margin: "0 auto" }}>
+        {/* Manhattan — abstract, tapered */}
+        <path
+          d="M150,18 L159,42 L155,88 L150,120 L145,158 L140,198 L137,232 L131,262 L120,293 L112,314 L104,330 L97,320 L99,290 L97,258 L100,228 L105,198 L110,158 L118,118 L129,78 L139,44 Z"
+          fill="none"
+          stroke={C.line}
+          strokeWidth="1.2"
+        />
+        {/* Brooklyn — abstract mass */}
+        <path
+          d="M163,228 L208,222 L226,258 L217,308 L178,334 L155,316 L159,268 Z"
+          fill="none"
+          stroke={C.line}
+          strokeWidth="1.2"
+        />
+        <text x="88" y="60" fontFamily="Cormorant Garamond, serif" fontStyle="italic" fontSize="12" fill={C.muted}>
+          Manhattan
+        </text>
+        <text x="196" y="352" fontFamily="Cormorant Garamond, serif" fontStyle="italic" fontSize="12" fill={C.muted} textAnchor="middle">
+          Brooklyn
+        </text>
+        {Object.entries(HOOD_POS).map(([hood, [x, y]]) => {
+          const n = counts[hood] || 0;
+          if (!n && hood === "Elsewhere") return null;
+          return (
+            <g key={hood} onClick={() => n && onPickHood(hood)} style={{ cursor: n ? "pointer" : "default" }}>
+              <circle cx={x} cy={y} r={n ? 5 + Math.min(n, 6) * 1.6 : 2} fill={n ? C.ink : "none"} stroke={n ? C.ink : C.line} strokeWidth="1" opacity={n ? 0.9 : 1} />
+              {n > 0 && (
+                <text x={x} y={y + 3} textAnchor="middle" fontFamily="Karla, sans-serif" fontSize="8" fill={C.bone} fontWeight="600">
+                  {n}
+                </text>
+              )}
+              {n > 0 && (
+                <text x={x} y={y - (7 + Math.min(n, 6) * 1.6)} textAnchor="middle" fontFamily="Karla, sans-serif" fontSize="7.5" letterSpacing="1" fill={C.muted}>
+                  {hood.toUpperCase()}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+      <p style={{ textAlign: "center", fontFamily: "Karla, sans-serif", fontSize: 11, color: C.muted, marginTop: 4 }}>
+        Tap a neighborhood to see what's waiting there.
+      </p>
+    </div>
+  );
+};
+
+/* ---------- detail modal ---------- */
+
+const DetailModal = ({ item, onClose, onDelete, onLetGo }) => {
+  if (!item) return null;
+  const days = daysSince(item.savedAt);
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(27,26,22,0.5)",
+        zIndex: 60,
+        display: "flex",
+        alignItems: "flex-end",
+        justifyContent: "center",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{ background: C.bone, width: "100%", maxWidth: 480, maxHeight: "88vh", overflowY: "auto", padding: 20, boxSizing: "border-box" }}
+      >
+        {item.photo && (
+          <img src={item.photo} alt={item.note || "kept item"} style={{ width: "100%", maxHeight: 340, objectFit: "cover", display: "block" }} />
+        )}
+        <div style={{ marginTop: 16 }}>
+          <Eyebrow color={C.ink}>{item.store}</Eyebrow>
+          <div style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 17, color: C.muted, marginTop: 3 }}>
+            {item.hood}
+            {item.addr ? ` — ${item.addr}` : ""}
+          </div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "14px 0 4px" }}>
+            {item.price ? (
+              <span style={{ fontFamily: "Karla, sans-serif", fontSize: 16, fontWeight: 600, color: C.ink }}>${item.price}</span>
+            ) : (
+              <span />
+            )}
+            <WantDots level={item.want} size={6} />
+          </div>
+          {item.note && (
+            <p style={{ fontFamily: "Cormorant Garamond, serif", fontSize: 17, fontStyle: "italic", color: C.ink, margin: "10px 0" }}>
+              "{item.note}"
+            </p>
+          )}
+          <AgingLine days={days} />
+          <div style={{ display: "flex", gap: 10, marginTop: 22 }}>
+            <button
+              onClick={() => onLetGo(item.id)}
+              style={{
+                flex: 1,
+                padding: "12px 0",
+                background: "none",
+                border: `1px solid ${C.line}`,
+                fontFamily: "Karla, sans-serif",
+                fontSize: 10,
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: C.muted,
+                cursor: "pointer",
+              }}
+            >
+              Let it go
+            </button>
+            {days >= 30 && (
+              <button
+                onClick={onClose}
+                style={{
+                  flex: 1,
+                  padding: "12px 0",
+                  background: C.loden,
+                  border: "none",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  textTransform: "uppercase",
+                  color: C.bone,
+                  cursor: "pointer",
+                }}
+              >
+                You've earned it
+              </button>
+            )}
+          </div>
+          {onDelete && null}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- main app ---------- */
+
+export default function KeptApp() {
+  const [items, setItems] = useState([]);
+  const [view, setView] = useState("closet"); // closet | map | stores
+  const [capturing, setCapturing] = useState(false);
+  const [detail, setDetail] = useState(null);
+  const [hoodFilter, setHoodFilter] = useState(null);
+  const [gifterMode, setGifterMode] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  /* load */
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await window.storage.get(STORAGE_KEY);
+        if (r?.value) setItems(JSON.parse(r.value));
+      } catch {
+        /* first run — empty closet */
+      }
+      setLoaded(true);
+    })();
+  }, []);
+
+  const persist = async (next) => {
+    setItems(next);
+    try {
+      await window.storage.set(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      setToast("Couldn't save — storage may be full");
+      setTimeout(() => setToast(null), 2500);
+    }
+  };
+
+  const addItem = (item) => {
+    persist([item, ...items]);
+    setCapturing(false);
+    setToast("Kept.");
+    setTimeout(() => setToast(null), 1800);
+  };
+
+  const letGo = (id) => {
+    persist(items.filter((i) => i.id !== id));
+    setDetail(null);
+    setToast("Released.");
+    setTimeout(() => setToast(null), 1800);
+  };
+
+  const claim = (id) => {
+    persist(items.map((i) => (i.id === id ? { ...i, claimedBy: "a friend" } : i)));
+  };
+
+  const allStores = useMemo(() => {
+    const extra = items
+      .filter((i) => !SEED_STORES.some((s) => s.name === i.store))
+      .map((i) => ({ name: i.store, hood: i.hood, addr: i.addr }));
+    const dedup = [];
+    [...SEED_STORES, ...extra].forEach((s) => {
+      if (!dedup.some((d) => d.name === s.name)) dedup.push(s);
+    });
+    return dedup;
+  }, [items]);
+
+  const shown = hoodFilter ? items.filter((i) => (HOOD_POS[i.hood] ? i.hood : "Elsewhere") === hoodFilter) : items;
+
+  const byStore = useMemo(() => {
+    const m = {};
+    items.forEach((i) => {
+      m[i.store] = m[i.store] || { hood: i.hood, addr: i.addr, list: [] };
+      m[i.store].list.push(i);
+    });
+    return m;
+  }, [items]);
+
+  const tabStyle = (active) => ({
+    background: "none",
+    border: "none",
+    borderBottom: `1px solid ${active ? C.ink : "transparent"}`,
+    padding: "8px 2px",
+    fontFamily: "Karla, sans-serif",
+    fontSize: 11,
+    letterSpacing: "0.16em",
+    textTransform: "uppercase",
+    color: active ? C.ink : C.muted,
+    cursor: "pointer",
+  });
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bone, color: C.ink }}>
+      <style>{FONTS}</style>
+
+      {/* header */}
+      <header style={{ padding: "26px 20px 0", maxWidth: 560, margin: "0 auto" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+          <h1 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 500, fontSize: 26, letterSpacing: "0.04em", margin: 0 }}>
+            Kept
+          </h1>
+          <button
+            onClick={() => {
+              setGifterMode(!gifterMode);
+              setHoodFilter(null);
+              setView("closet");
+            }}
+            style={{
+              background: gifterMode ? C.loden : "none",
+              color: gifterMode ? C.bone : C.muted,
+              border: `1px solid ${gifterMode ? C.loden : C.line}`,
+              padding: "6px 12px",
+              fontFamily: "Karla, sans-serif",
+              fontSize: 9,
+              letterSpacing: "0.16em",
+              textTransform: "uppercase",
+              cursor: "pointer",
+            }}
+          >
+            {gifterMode ? "Exit gifter view" : "Preview shared link"}
+          </button>
+        </div>
+        <p style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 15, color: C.muted, margin: "2px 0 0" }}>
+          {gifterMode ? "What they're wanting — claim quietly, no spoilers." : "A closet for what you want."}
+        </p>
+
+        {!gifterMode && (
+          <nav style={{ display: "flex", gap: 22, marginTop: 18, borderBottom: `1px solid ${C.line}` }}>
+            <button style={tabStyle(view === "closet")} onClick={() => setView("closet")}>
+              Closet
+            </button>
+            <button style={tabStyle(view === "map")} onClick={() => setView("map")}>
+              Map
+            </button>
+            <button style={tabStyle(view === "stores")} onClick={() => setView("stores")}>
+              Stores
+            </button>
+          </nav>
+        )}
+      </header>
+
+      <main style={{ maxWidth: 560, margin: "0 auto", padding: "16px 20px 120px" }}>
+        {!loaded ? (
+          <p style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", color: C.muted, textAlign: "center", marginTop: 60 }}>
+            Opening the closet…
+          </p>
+        ) : items.length === 0 ? (
+          <div style={{ textAlign: "center", marginTop: 70 }}>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: 0 }}>
+              Your closet is empty.
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.7, maxWidth: 280, margin: "12px auto 0" }}>
+              The next thing you love in a store — keep it here instead of losing it in your camera roll.
+            </p>
+          </div>
+        ) : gifterMode || view === "closet" ? (
+          <>
+            {hoodFilter && (
+              <button
+                onClick={() => setHoodFilter(null)}
+                style={{
+                  marginBottom: 12,
+                  background: "none",
+                  border: `1px solid ${C.line}`,
+                  padding: "6px 12px",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  textTransform: "uppercase",
+                  color: C.ink,
+                  cursor: "pointer",
+                }}
+              >
+                {hoodFilter} × clear
+              </button>
+            )}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              {shown.map((item) => (
+                <TagCard key={item.id} item={item} onOpen={setDetail} gifterMode={gifterMode} onClaim={claim} />
+              ))}
+            </div>
+          </>
+        ) : view === "map" ? (
+          <MapView
+            items={items}
+            onPickHood={(h) => {
+              setHoodFilter(h);
+              setView("closet");
+            }}
+          />
+        ) : (
+          <div>
+            {Object.entries(byStore).map(([name, s]) => (
+              <div key={name} style={{ borderBottom: `1px solid ${C.line}`, padding: "16px 0" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                  <Eyebrow color={C.ink}>{name}</Eyebrow>
+                  <span style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 14, color: C.muted }}>
+                    {s.hood}
+                    {s.addr ? ` — ${s.addr}` : ""}
+                  </span>
+                </div>
+                <div style={{ display: "flex", gap: 8, marginTop: 10, overflowX: "auto" }}>
+                  {s.list.map((i) => (
+                    <img
+                      key={i.id}
+                      src={i.photo}
+                      alt=""
+                      onClick={() => setDetail(i)}
+                      style={{ width: 74, height: 96, objectFit: "cover", border: `1px solid ${C.line}`, cursor: "pointer", flexShrink: 0 }}
+                    />
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+
+      {/* keep button */}
+      {!gifterMode && (
+        <button
+          onClick={() => setCapturing(true)}
+          style={{
+            position: "fixed",
+            bottom: 26,
+            left: "50%",
+            transform: "translateX(-50%)",
+            padding: "16px 44px",
+            background: C.ink,
+            color: C.bone,
+            border: "none",
+            fontFamily: "Karla, sans-serif",
+            fontSize: 12,
+            letterSpacing: "0.2em",
+            textTransform: "uppercase",
+            cursor: "pointer",
+            boxShadow: "0 8px 24px rgba(27,26,22,0.25)",
+            zIndex: 40,
+          }}
+        >
+          Keep
+        </button>
+      )}
+
+      {/* toast */}
+      {toast && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: 96,
+            left: "50%",
+            transform: "translateX(-50%)",
+            background: C.loden,
+            color: C.bone,
+            padding: "9px 20px",
+            fontFamily: "Cormorant Garamond, serif",
+            fontStyle: "italic",
+            fontSize: 16,
+            zIndex: 70,
+          }}
+        >
+          {toast}
+        </div>
+      )}
+
+      {capturing && <CaptureFlow stores={allStores} onSave={addItem} onClose={() => setCapturing(false)} />}
+      <DetailModal item={detail} onClose={() => setDetail(null)} onLetGo={letGo} />
+    </div>
+  );
+}

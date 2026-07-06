@@ -1,0 +1,1589 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kept — prototype</title>
+  <link rel="manifest" href="./manifest.json" />
+  <meta name="theme-color" content="#F6F4EE" />
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Kept" />
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    html, body { margin: 0; padding: 0; }
+  </style>
+</head>
+<body>
+  <div id="root">Loading Kept…</div>
+
+  <script>
+    // Shim the artifact `window.storage` API on top of localStorage
+    window.storage = {
+      get: async (key) => {
+        const value = localStorage.getItem(key);
+        return value == null ? null : { value };
+      },
+      set: async (key, value) => {
+        localStorage.setItem(key, value);
+      },
+    };
+
+    // Surface any load/runtime error directly on the page (devtools not always open)
+    function __showErr(msg) {
+      var r = document.getElementById("root");
+      if (r) r.innerHTML =
+        '<pre style="color:#900;background:#fff;padding:20px;margin:0;' +
+        'font:13px/1.5 monospace;white-space:pre-wrap;">KEPT ERROR:\n\n' +
+        String(msg) + '</pre>';
+    }
+    window.addEventListener("error", function (e) {
+      __showErr((e.message || e.error) + "\n" + (e.filename || "") + ":" + (e.lineno || ""));
+    });
+    window.addEventListener("unhandledrejection", function (e) {
+      __showErr("Unhandled promise rejection:\n" + (e.reason && e.reason.message ? e.reason.message : e.reason));
+    });
+  </script>
+
+  <script type="text/plain" id="app-src">
+    const { useState, useEffect, useRef, useMemo } = React;
+
+/* ------------------------------------------------------------------ */
+/*  KEPT — a closet for what you want                                  */
+/*  Physical + online wishlist, with stores you can track.             */
+/* ------------------------------------------------------------------ */
+
+const C = {
+  bone: "#F6F4EE",
+  ink: "#1B1A16",
+  loden: "#4C5443",
+  line: "#DED9CD",
+  muted: "#8C877B",
+  card: "#FCFBF7",
+};
+
+const FONTS = `@import url('https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;1,400;1,500&family=Karla:wght@400;500;600&display=swap');`;
+
+const SEED_STORES = [
+  { name: "John Derian", hood: "East Village", addr: "6 E 2nd St" },
+  { name: "Roman and Williams Guild", hood: "SoHo", addr: "53 Howard St" },
+  { name: "La Garçonne", hood: "Tribeca", addr: "465 Greenwich St" },
+  { name: "Bode", hood: "LES", addr: "58 Hester St" },
+  { name: "Aimé Leon Dore", hood: "Nolita", addr: "214 Mulberry St" },
+  { name: "McNally Jackson", hood: "Nolita", addr: "52 Prince St" },
+  { name: "Dashwood Books", hood: "NoHo", addr: "33 Bond St" },
+  { name: "Le Labo", hood: "Nolita", addr: "233 Elizabeth St" },
+  { name: "Sézane", hood: "Nolita", addr: "254 Elizabeth St" },
+  { name: "The Row", hood: "UES", addr: "17 E 71st St" },
+  { name: "Khaite", hood: "SoHo", addr: "165 Mercer St" },
+  { name: "Casa Magazines", hood: "West Village", addr: "22 8th Ave" },
+  { name: "Goods for the Study", hood: "West Village", addr: "50 W 8th St" },
+  { name: "Coming Soon", hood: "LES", addr: "53 Canal St" },
+  { name: "Beacon's Closet", hood: "Greenpoint", addr: "74 Guernsey St" },
+  { name: "Front General Store", hood: "Dumbo", addr: "143 Front St" },
+];
+
+const HOODS = [
+  "UES", "West Village", "NoHo", "East Village", "Nolita", "SoHo",
+  "LES", "Tribeca", "Dumbo", "Williamsburg", "Greenpoint", "Elsewhere",
+];
+
+const WANT_LABELS = { 1: "passing", 2: "persistent", 3: "consuming" };
+const STORAGE_KEY = "kept-closet-v1";
+const STORES_KEY = "kept-stores-v1";
+
+/* ---------- helpers ---------- */
+
+const daysSince = (iso) => {
+  const d = Math.floor((Date.now() - new Date(iso).getTime()) / 86400000);
+  return d < 0 ? 0 : d;
+};
+
+const domainFromUrl = (url) => {
+  if (!url) return "";
+  try {
+    const u = new URL(url.startsWith("http") ? url : "https://" + url);
+    return u.hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+};
+
+const seedStores = () =>
+  SEED_STORES.map((s, i) => ({
+    id: `store_seed_${i}`,
+    name: s.name,
+    hood: s.hood,
+    addr: s.addr,
+    online: false,
+    url: "",
+    followed: false,
+  }));
+
+const compressImage = (file, maxDim = 900) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL("image/jpeg", 0.78));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+
+/* ---------- small pieces ---------- */
+
+const Eyebrow = ({ children, color = C.muted, style = {} }) => (
+  <div
+    style={{
+      fontFamily: "Karla, sans-serif",
+      fontSize: 10,
+      letterSpacing: "0.18em",
+      textTransform: "uppercase",
+      color,
+      ...style,
+    }}
+  >
+    {children}
+  </div>
+);
+
+const WantDots = ({ level, size = 5 }) => (
+  <div style={{ display: "flex", gap: 3, alignItems: "center" }}>
+    {[1, 2, 3].map((n) => (
+      <span
+        key={n}
+        style={{
+          width: size,
+          height: size,
+          borderRadius: "50%",
+          background: n <= level ? C.ink : "transparent",
+          border: `1px solid ${n <= level ? C.ink : C.line}`,
+          display: "inline-block",
+        }}
+      />
+    ))}
+  </div>
+);
+
+const OnlinePill = ({ children = "online" }) => (
+  <span
+    style={{
+      fontFamily: "Karla, sans-serif",
+      fontSize: 8,
+      letterSpacing: "0.14em",
+      textTransform: "uppercase",
+      color: C.loden,
+      border: `1px solid ${C.loden}`,
+      borderRadius: 2,
+      padding: "1px 5px",
+      whiteSpace: "nowrap",
+    }}
+  >
+    {children}
+  </span>
+);
+
+/* The aging line — the waiting-room mechanic made visible */
+const AgingLine = ({ days }) => {
+  const pct = Math.min(1, days / 30);
+  const earned = days >= 30;
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ height: 1, background: C.line, position: "relative" }}>
+        <div
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            height: 1,
+            width: `${pct * 100}%`,
+            background: earned ? C.loden : C.ink,
+            transition: "width 0.6s ease",
+          }}
+        />
+      </div>
+      <div
+        style={{
+          fontFamily: "Karla, sans-serif",
+          fontSize: 9,
+          letterSpacing: "0.12em",
+          textTransform: "uppercase",
+          color: earned ? C.loden : C.muted,
+          marginTop: 4,
+        }}
+      >
+        {earned ? `Still wanting — ${days} days` : `Day ${days} of 30`}
+      </div>
+    </div>
+  );
+};
+
+/* ---------- the tag card (signature element) ---------- */
+
+const TagCard = ({ item, onOpen, gifterMode, onClaim }) => {
+  const days = daysSince(item.savedAt);
+  const claimed = !!item.claimedBy;
+  const domain = item.online ? domainFromUrl(item.url) : "";
+  return (
+    <div
+      onClick={() => !gifterMode && onOpen(item)}
+      style={{
+        background: C.card,
+        border: `1px solid ${C.line}`,
+        cursor: gifterMode ? "default" : "pointer",
+        position: "relative",
+        opacity: gifterMode && claimed ? 0.45 : 1,
+        transition: "opacity 0.3s",
+      }}
+    >
+      {/* punched hole */}
+      <div
+        style={{
+          position: "absolute",
+          top: 8,
+          left: "50%",
+          transform: "translateX(-50%)",
+          width: 7,
+          height: 7,
+          borderRadius: "50%",
+          background: C.bone,
+          border: `1px solid ${C.line}`,
+          zIndex: 2,
+        }}
+      />
+      <div style={{ padding: "20px 12px 12px" }}>
+        <div
+          style={{
+            width: "100%",
+            aspectRatio: "3/4",
+            background: C.bone,
+            overflow: "hidden",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            position: "relative",
+          }}
+        >
+          {item.photo ? (
+            <img
+              src={item.photo}
+              alt={item.note || "kept item"}
+              style={{ width: "100%", height: "100%", objectFit: "cover", filter: gifterMode && claimed ? "grayscale(1)" : "none" }}
+            />
+          ) : (
+            <span
+              style={{
+                fontFamily: "Cormorant Garamond, serif",
+                fontStyle: "italic",
+                color: C.muted,
+                textAlign: "center",
+                padding: "0 10px",
+                fontSize: item.online ? 15 : 14,
+              }}
+            >
+              {item.online ? domain || "online" : "no photo"}
+            </span>
+          )}
+          {item.online && (
+            <div style={{ position: "absolute", top: 6, right: 6 }}>
+              <OnlinePill />
+            </div>
+          )}
+        </div>
+        <div style={{ marginTop: 10 }}>
+          <Eyebrow color={C.ink}>{item.store}</Eyebrow>
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "baseline",
+              marginTop: 4,
+            }}
+          >
+            <span style={{ fontFamily: "Cormorant Garamond, serif", fontSize: 15, fontStyle: "italic", color: C.muted }}>
+              {item.online ? domain || "online" : item.hood}
+            </span>
+            {item.price && (
+              <span style={{ fontFamily: "Karla, sans-serif", fontSize: 12, fontWeight: 600, color: C.ink }}>
+                ${item.price}
+              </span>
+            )}
+          </div>
+          {!gifterMode && (
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: 8 }}>
+              <WantDots level={item.want} />
+            </div>
+          )}
+          {!gifterMode && <AgingLine days={days} />}
+          {gifterMode &&
+            (claimed ? (
+              <div
+                style={{
+                  marginTop: 10,
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  textTransform: "uppercase",
+                  color: C.muted,
+                  textAlign: "center",
+                  padding: "8px 0",
+                  borderTop: `1px solid ${C.line}`,
+                }}
+              >
+                Spoken for
+              </div>
+            ) : (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClaim(item.id);
+                }}
+                style={{
+                  marginTop: 10,
+                  width: "100%",
+                  padding: "9px 0",
+                  background: C.loden,
+                  color: C.bone,
+                  border: "none",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.16em",
+                  textTransform: "uppercase",
+                  cursor: "pointer",
+                }}
+              >
+                Claim this gift
+              </button>
+            ))}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- shared detail fields (last step of both capture modes) ---------- */
+
+const inputStyle = {
+  width: "100%",
+  padding: "12px 14px",
+  background: C.card,
+  border: `1px solid ${C.line}`,
+  fontFamily: "Karla, sans-serif",
+  fontSize: 14,
+  color: C.ink,
+  outline: "none",
+  boxSizing: "border-box",
+};
+
+const DetailsStep = ({ subtitle, price, setPrice, note, setNote, want, setWant, onSave }) => (
+  <div>
+    <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+      Ten seconds of detail.
+    </h2>
+    <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, margin: "0 0 20px" }}>
+      {subtitle}
+    </p>
+    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <input
+        style={inputStyle}
+        placeholder="Price (optional)"
+        inputMode="numeric"
+        value={price}
+        onChange={(e) => setPrice(e.target.value.replace(/[^0-9.]/g, ""))}
+      />
+      <input
+        style={inputStyle}
+        placeholder="Size, color, a note to yourself (optional)"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+      <div>
+        <Eyebrow style={{ marginBottom: 8 }}>How much do you want it</Eyebrow>
+        <div style={{ display: "flex", gap: 8 }}>
+          {[1, 2, 3].map((n) => (
+            <button
+              key={n}
+              onClick={() => setWant(n)}
+              style={{
+                flex: 1,
+                padding: "10px 0",
+                background: want === n ? C.ink : C.card,
+                color: want === n ? C.bone : C.muted,
+                border: `1px solid ${want === n ? C.ink : C.line}`,
+                fontFamily: "Cormorant Garamond, serif",
+                fontStyle: "italic",
+                fontSize: 15,
+                cursor: "pointer",
+              }}
+            >
+              {WANT_LABELS[n]}
+            </button>
+          ))}
+        </div>
+      </div>
+      <button
+        onClick={onSave}
+        style={{
+          marginTop: 8,
+          width: "100%",
+          padding: "15px 0",
+          background: C.ink,
+          color: C.bone,
+          border: "none",
+          fontFamily: "Karla, sans-serif",
+          fontSize: 12,
+          letterSpacing: "0.18em",
+          textTransform: "uppercase",
+          cursor: "pointer",
+        }}
+      >
+        Keep it
+      </button>
+    </div>
+  </div>
+);
+
+/* ---------- capture flow (in-store OR online) ---------- */
+
+const CaptureFlow = ({ stores, onSave, onClose }) => {
+  const [mode, setMode] = useState(null); // null | "store" | "online"
+  const [step, setStep] = useState(1);
+  const [photo, setPhoto] = useState(null);
+  const [store, setStore] = useState(null);
+  const [query, setQuery] = useState("");
+  const [customHood, setCustomHood] = useState("Elsewhere");
+  const [url, setUrl] = useState("");
+  const [site, setSite] = useState("");
+  const [price, setPrice] = useState("");
+  const [note, setNote] = useState("");
+  const [want, setWant] = useState(2);
+  const [busy, setBusy] = useState(false);
+  const fileRef = useRef(null);
+
+  const physicalStores = useMemo(() => stores.filter((s) => !s.online), [stores]);
+  const filtered = useMemo(() => {
+    const q = query.toLowerCase();
+    return physicalStores.filter(
+      (s) => s.name.toLowerCase().includes(q) || (s.hood || "").toLowerCase().includes(q)
+    );
+  }, [query, physicalStores]);
+
+  const handleFile = async (e, advance) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    setBusy(true);
+    try {
+      const data = await compressImage(f);
+      setPhoto(data);
+      if (advance) setStep(2);
+    } catch {
+      // keep it quiet; user can retry
+    }
+    setBusy(false);
+  };
+
+  const save = () => {
+    const isOnline = mode === "online";
+    const name = isOnline ? (site.trim() || domainFromUrl(url) || "Online") : store.name;
+    onSave({
+      id: `item_${Date.now()}`,
+      photo,
+      store: name,
+      hood: isOnline ? "" : store.hood,
+      addr: isOnline ? "" : (store.addr || ""),
+      online: isOnline,
+      url: isOnline ? url.trim() : "",
+      price,
+      note,
+      want,
+      savedAt: new Date().toISOString(),
+      claimedBy: null,
+    });
+  };
+
+  const totalSteps = mode === "online" ? 2 : 3;
+  const back = () => {
+    if (step > 1) setStep(step - 1);
+    else setMode(null);
+  };
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: C.bone,
+        zIndex: 50,
+        overflowY: "auto",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: "18px 20px",
+          borderBottom: `1px solid ${C.line}`,
+        }}
+      >
+        {mode ? (
+          <button
+            onClick={back}
+            style={{
+              background: "none",
+              border: "none",
+              fontFamily: "Karla, sans-serif",
+              fontSize: 11,
+              letterSpacing: "0.14em",
+              textTransform: "uppercase",
+              color: C.muted,
+              cursor: "pointer",
+              padding: 0,
+            }}
+          >
+            ← Back
+          </button>
+        ) : (
+          <Eyebrow color={C.ink}>Keep something</Eyebrow>
+        )}
+        {mode && <Eyebrow color={C.ink}>{step} / {totalSteps}</Eyebrow>}
+        <button
+          onClick={onClose}
+          style={{
+            background: "none",
+            border: "none",
+            fontFamily: "Karla, sans-serif",
+            fontSize: 11,
+            letterSpacing: "0.14em",
+            textTransform: "uppercase",
+            color: C.muted,
+            cursor: "pointer",
+          }}
+        >
+          Close
+        </button>
+      </div>
+
+      <div style={{ padding: 20, flex: 1, maxWidth: 480, width: "100%", margin: "0 auto", boxSizing: "border-box" }}>
+        {/* ---- mode chooser ---- */}
+        {!mode && (
+          <div>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+              Where did you find it?
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.6, margin: "0 0 24px" }}>
+              In a shop, or somewhere on the internet.
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+              <button
+                onClick={() => { setMode("store"); setStep(1); }}
+                style={chooserBtn}
+              >
+                <span style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 22, color: C.ink }}>In a store</span>
+                <span style={{ fontFamily: "Karla, sans-serif", fontSize: 12, color: C.muted, marginTop: 4 }}>
+                  Snap the thing in front of you.
+                </span>
+              </button>
+              <button
+                onClick={() => { setMode("online"); setStep(1); }}
+                style={chooserBtn}
+              >
+                <span style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 22, color: C.ink }}>Online</span>
+                <span style={{ fontFamily: "Karla, sans-serif", fontSize: 12, color: C.muted, marginTop: 4 }}>
+                  Paste a link to a wishlist find.
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ---- in-store: step 1 photo ---- */}
+        {mode === "store" && step === 1 && (
+          <div>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+              The photo is the record.
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.6, margin: "0 0 24px" }}>
+              You're standing in front of it. Snap it — tag included if you can.
+            </p>
+            <input ref={fileRef} type="file" accept="image/*" capture="environment" onChange={(e) => handleFile(e, true)} style={{ display: "none" }} />
+            <button
+              onClick={() => fileRef.current?.click()}
+              disabled={busy}
+              style={{
+                width: "100%",
+                padding: "60px 0",
+                background: C.card,
+                border: `1px dashed ${C.muted}`,
+                fontFamily: "Cormorant Garamond, serif",
+                fontStyle: "italic",
+                fontSize: 20,
+                color: C.ink,
+                cursor: "pointer",
+              }}
+            >
+              {busy ? "Keeping…" : "Take the photo"}
+            </button>
+          </div>
+        )}
+
+        {/* ---- in-store: step 2 pick store ---- */}
+        {mode === "store" && step === 2 && (
+          <div>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+              Which store?
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.6, margin: "0 0 16px" }}>
+              In the full app this is automatic — you're standing in the store. For now, one tap.
+            </p>
+            <input
+              style={inputStyle}
+              placeholder="Search stores or neighborhoods"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <div style={{ marginTop: 12, maxHeight: 300, overflowY: "auto", border: `1px solid ${C.line}` }}>
+              {filtered.map((s) => (
+                <button
+                  key={s.name}
+                  onClick={() => {
+                    setStore(s);
+                    setStep(3);
+                  }}
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    width: "100%",
+                    padding: "13px 14px",
+                    background: C.card,
+                    border: "none",
+                    borderBottom: `1px solid ${C.line}`,
+                    cursor: "pointer",
+                    textAlign: "left",
+                  }}
+                >
+                  <span style={{ fontFamily: "Karla, sans-serif", fontSize: 14, fontWeight: 500, color: C.ink }}>{s.name}</span>
+                  <span style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 14, color: C.muted }}>
+                    {s.hood}
+                  </span>
+                </button>
+              ))}
+              {query && !filtered.some((s) => s.name.toLowerCase() === query.toLowerCase()) && (
+                <div style={{ padding: 14, background: C.card }}>
+                  <div style={{ fontFamily: "Karla, sans-serif", fontSize: 12, color: C.muted, marginBottom: 8 }}>
+                    Add "{query}" as a new store:
+                  </div>
+                  <select
+                    value={customHood}
+                    onChange={(e) => setCustomHood(e.target.value)}
+                    style={{ ...inputStyle, marginBottom: 8 }}
+                  >
+                    {HOODS.map((h) => (
+                      <option key={h} value={h}>
+                        {h}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={() => {
+                      setStore({ name: query, hood: customHood, addr: "" });
+                      setStep(3);
+                    }}
+                    style={{
+                      width: "100%",
+                      padding: "11px 0",
+                      background: C.ink,
+                      color: C.bone,
+                      border: "none",
+                      fontFamily: "Karla, sans-serif",
+                      fontSize: 11,
+                      letterSpacing: "0.14em",
+                      textTransform: "uppercase",
+                      cursor: "pointer",
+                    }}
+                  >
+                    Add store
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ---- in-store: step 3 details ---- */}
+        {mode === "store" && step === 3 && (
+          <DetailsStep
+            subtitle={`${store?.name} — ${store?.hood}`}
+            price={price} setPrice={setPrice}
+            note={note} setNote={setNote}
+            want={want} setWant={setWant}
+            onSave={save}
+          />
+        )}
+
+        {/* ---- online: step 1 link ---- */}
+        {mode === "online" && step === 1 && (
+          <div>
+            <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: "10px 0 6px", color: C.ink }}>
+              Paste the link.
+            </h2>
+            <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.6, margin: "0 0 20px" }}>
+              A product page, a screenshot, wherever you saw it. We keep the page so you can find it again.
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+              <input
+                style={inputStyle}
+                placeholder="Paste a product link (URL)"
+                inputMode="url"
+                value={url}
+                onChange={(e) => {
+                  setUrl(e.target.value);
+                  if (!site) {
+                    const d = domainFromUrl(e.target.value);
+                    if (d) setSite(d);
+                  }
+                }}
+              />
+              <input
+                style={inputStyle}
+                placeholder="Store / site name"
+                value={site}
+                onChange={(e) => setSite(e.target.value)}
+              />
+
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*"
+                onChange={(e) => handleFile(e, false)}
+                style={{ display: "none" }}
+              />
+              <button
+                onClick={() => fileRef.current?.click()}
+                disabled={busy}
+                style={{
+                  width: "100%",
+                  padding: "14px 0",
+                  background: C.card,
+                  border: `1px dashed ${C.muted}`,
+                  fontFamily: "Cormorant Garamond, serif",
+                  fontStyle: "italic",
+                  fontSize: 15,
+                  color: photo ? C.loden : C.ink,
+                  cursor: "pointer",
+                }}
+              >
+                {busy ? "Adding…" : photo ? "Screenshot added ✓" : "Add a screenshot (optional)"}
+              </button>
+
+              <button
+                onClick={() => setStep(2)}
+                disabled={!url.trim() && !site.trim()}
+                style={{
+                  marginTop: 4,
+                  width: "100%",
+                  padding: "15px 0",
+                  background: (!url.trim() && !site.trim()) ? C.line : C.ink,
+                  color: C.bone,
+                  border: "none",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 12,
+                  letterSpacing: "0.18em",
+                  textTransform: "uppercase",
+                  cursor: (!url.trim() && !site.trim()) ? "default" : "pointer",
+                }}
+              >
+                Continue
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ---- online: step 2 details ---- */}
+        {mode === "online" && step === 2 && (
+          <DetailsStep
+            subtitle={`${site || domainFromUrl(url) || "Online"} — online`}
+            price={price} setPrice={setPrice}
+            note={note} setNote={setNote}
+            want={want} setWant={setWant}
+            onSave={save}
+          />
+        )}
+      </div>
+    </div>
+  );
+};
+
+const chooserBtn = {
+  display: "flex",
+  flexDirection: "column",
+  alignItems: "flex-start",
+  textAlign: "left",
+  width: "100%",
+  padding: "22px 20px",
+  background: C.card,
+  border: `1px solid ${C.line}`,
+  cursor: "pointer",
+};
+
+/* ---------- add-a-store form (Stores tab) ---------- */
+
+const AddStoreForm = ({ onAdd, onCancel }) => {
+  const [online, setOnline] = useState(false);
+  const [name, setName] = useState("");
+  const [hood, setHood] = useState("Elsewhere");
+  const [addr, setAddr] = useState("");
+  const [url, setUrl] = useState("");
+
+  const submit = () => {
+    const n = name.trim() || (online ? domainFromUrl(url) : "");
+    if (!n) return;
+    onAdd({ name: n, online, hood: online ? "" : hood, addr: online ? "" : addr.trim(), url: online ? url.trim() : "" });
+  };
+
+  const toggle = (val) => ({
+    flex: 1,
+    padding: "9px 0",
+    background: online === val ? C.ink : C.card,
+    color: online === val ? C.bone : C.muted,
+    border: `1px solid ${online === val ? C.ink : C.line}`,
+    fontFamily: "Karla, sans-serif",
+    fontSize: 10,
+    letterSpacing: "0.14em",
+    textTransform: "uppercase",
+    cursor: "pointer",
+  });
+
+  return (
+    <div style={{ border: `1px solid ${C.line}`, background: C.card, padding: 16, marginBottom: 16 }}>
+      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        <button style={toggle(false)} onClick={() => setOnline(false)}>Physical store</button>
+        <button style={toggle(true)} onClick={() => setOnline(true)}>Online</button>
+      </div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <input style={inputStyle} placeholder={online ? "Site name" : "Store name"} value={name} onChange={(e) => setName(e.target.value)} />
+        {online ? (
+          <input
+            style={inputStyle}
+            placeholder="Website (URL)"
+            inputMode="url"
+            value={url}
+            onChange={(e) => {
+              setUrl(e.target.value);
+              if (!name) {
+                const d = domainFromUrl(e.target.value);
+                if (d) setName(d);
+              }
+            }}
+          />
+        ) : (
+          <div style={{ display: "flex", gap: 10 }}>
+            <select value={hood} onChange={(e) => setHood(e.target.value)} style={{ ...inputStyle, flex: 1 }}>
+              {HOODS.map((h) => (
+                <option key={h} value={h}>{h}</option>
+              ))}
+            </select>
+            <input style={{ ...inputStyle, flex: 1.4 }} placeholder="Address (optional)" value={addr} onChange={(e) => setAddr(e.target.value)} />
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 10, marginTop: 2 }}>
+          <button
+            onClick={onCancel}
+            style={{
+              flex: 1, padding: "11px 0", background: "none", border: `1px solid ${C.line}`,
+              fontFamily: "Karla, sans-serif", fontSize: 10, letterSpacing: "0.14em",
+              textTransform: "uppercase", color: C.muted, cursor: "pointer",
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            onClick={submit}
+            style={{
+              flex: 1.4, padding: "11px 0", background: C.loden, border: "none",
+              fontFamily: "Karla, sans-serif", fontSize: 10, letterSpacing: "0.14em",
+              textTransform: "uppercase", color: C.bone, cursor: "pointer",
+            }}
+          >
+            Track this store
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- a store row (Stores tab) ---------- */
+
+const QuickLinkBar = ({ value, onChange, onAdd }) => (
+  <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+    <input
+      style={{ ...inputStyle, flex: 1 }}
+      placeholder="Paste a link to add it instantly…"
+      inputMode="url"
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      onKeyDown={(e) => { if (e.key === "Enter") onAdd(); }}
+    />
+    <button
+      onClick={onAdd}
+      disabled={!value.trim()}
+      style={{
+        flexShrink: 0,
+        padding: "0 18px",
+        background: value.trim() ? C.loden : C.line,
+        color: C.bone,
+        border: "none",
+        fontFamily: "Karla, sans-serif",
+        fontSize: 10,
+        letterSpacing: "0.16em",
+        textTransform: "uppercase",
+        cursor: value.trim() ? "pointer" : "default",
+      }}
+    >
+      Add
+    </button>
+  </div>
+);
+
+const StoreRow = ({ store, onOpen, onToggle }) => {
+  const sub = store.online ? (domainFromUrl(store.url) || "online") : [store.hood, store.addr].filter(Boolean).join(" — ");
+  return (
+    <div
+      onClick={() => store.count > 0 && onOpen(store.name)}
+      style={{
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: 12,
+        borderBottom: `1px solid ${C.line}`,
+        padding: "16px 0",
+        cursor: store.count > 0 ? "pointer" : "default",
+      }}
+    >
+      <div style={{ minWidth: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <Eyebrow color={C.ink}>{store.name}</Eyebrow>
+          {store.online && <OnlinePill />}
+        </div>
+        <div
+          style={{
+            fontFamily: "Cormorant Garamond, serif",
+            fontStyle: "italic",
+            fontSize: 14,
+            color: C.muted,
+            marginTop: 3,
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+          }}
+        >
+          {sub || "—"}
+        </div>
+        <div style={{ fontFamily: "Karla, sans-serif", fontSize: 11, color: store.count ? C.ink : C.muted, marginTop: 5 }}>
+          {store.count ? `${store.count} kept` : "nothing kept yet"}
+        </div>
+      </div>
+      <button
+        onClick={(e) => { e.stopPropagation(); onToggle(store); }}
+        style={{
+          flexShrink: 0,
+          background: store.followed ? C.loden : "none",
+          color: store.followed ? C.bone : C.muted,
+          border: `1px solid ${store.followed ? C.loden : C.line}`,
+          padding: "7px 12px",
+          fontFamily: "Karla, sans-serif",
+          fontSize: 9,
+          letterSpacing: "0.14em",
+          textTransform: "uppercase",
+          cursor: "pointer",
+        }}
+      >
+        {store.followed ? "Tracking" : "Track"}
+      </button>
+    </div>
+  );
+};
+
+/* ---------- detail modal ---------- */
+
+const DetailModal = ({ item, onClose, onLetGo }) => {
+  if (!item) return null;
+  const days = daysSince(item.savedAt);
+  const domain = item.online ? domainFromUrl(item.url) : "";
+  return (
+    <div
+      onClick={onClose}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(27,26,22,0.5)",
+        zIndex: 60,
+        display: "flex",
+        alignItems: "flex-end",
+        justifyContent: "center",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{ background: C.bone, width: "100%", maxWidth: 480, maxHeight: "88vh", overflowY: "auto", padding: 20, boxSizing: "border-box" }}
+      >
+        {item.photo && (
+          <img src={item.photo} alt={item.note || "kept item"} style={{ width: "100%", maxHeight: 340, objectFit: "cover", display: "block" }} />
+        )}
+        <div style={{ marginTop: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <Eyebrow color={C.ink}>{item.store}</Eyebrow>
+            {item.online && <OnlinePill />}
+          </div>
+          <div style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 17, color: C.muted, marginTop: 3 }}>
+            {item.online ? (domain || "online") : `${item.hood}${item.addr ? ` — ${item.addr}` : ""}`}
+          </div>
+
+          {item.online && item.url && (
+            <a
+              href={item.url.startsWith("http") ? item.url : "https://" + item.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              style={{
+                display: "inline-block",
+                marginTop: 10,
+                fontFamily: "Karla, sans-serif",
+                fontSize: 11,
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: C.loden,
+                textDecoration: "underline",
+                wordBreak: "break-all",
+              }}
+            >
+              Open the page →
+            </a>
+          )}
+
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", margin: "14px 0 4px" }}>
+            {item.price ? (
+              <span style={{ fontFamily: "Karla, sans-serif", fontSize: 16, fontWeight: 600, color: C.ink }}>${item.price}</span>
+            ) : (
+              <span />
+            )}
+            <WantDots level={item.want} size={6} />
+          </div>
+          {item.note && (
+            <p style={{ fontFamily: "Cormorant Garamond, serif", fontSize: 17, fontStyle: "italic", color: C.ink, margin: "10px 0" }}>
+              "{item.note}"
+            </p>
+          )}
+          <AgingLine days={days} />
+          <div style={{ display: "flex", gap: 10, marginTop: 22 }}>
+            <button
+              onClick={() => onLetGo(item.id)}
+              style={{
+                flex: 1,
+                padding: "12px 0",
+                background: "none",
+                border: `1px solid ${C.line}`,
+                fontFamily: "Karla, sans-serif",
+                fontSize: 10,
+                letterSpacing: "0.14em",
+                textTransform: "uppercase",
+                color: C.muted,
+                cursor: "pointer",
+              }}
+            >
+              Let it go
+            </button>
+            {days >= 30 && (
+              <button
+                onClick={onClose}
+                style={{
+                  flex: 1,
+                  padding: "12px 0",
+                  background: C.loden,
+                  border: "none",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  textTransform: "uppercase",
+                  color: C.bone,
+                  cursor: "pointer",
+                }}
+              >
+                You've earned it
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* ---------- main app ---------- */
+
+function KeptApp() {
+  const [items, setItems] = useState([]);
+  const [stores, setStores] = useState([]);
+  const [view, setView] = useState(() =>
+    typeof location !== "undefined" && location.hash === "#stores" ? "stores" : "closet"
+  ); // closet | stores
+  const [capturing, setCapturing] = useState(false);
+  const [detail, setDetail] = useState(null);
+  const [storeFilter, setStoreFilter] = useState(null);
+  const [gifterMode, setGifterMode] = useState(false);
+  const [addingStore, setAddingStore] = useState(false);
+  const [quickLink, setQuickLink] = useState("");
+  const [loaded, setLoaded] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  const flash = (msg, ms = 1800) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), ms);
+  };
+
+  /* load */
+  useEffect(() => {
+    (async () => {
+      try {
+        const r = await window.storage.get(STORAGE_KEY);
+        if (r?.value) setItems(JSON.parse(r.value));
+      } catch {
+        /* first run — empty closet */
+      }
+      try {
+        const rs = await window.storage.get(STORES_KEY);
+        if (rs?.value) setStores(JSON.parse(rs.value));
+        else setStores(seedStores());
+      } catch {
+        setStores(seedStores());
+      }
+      setLoaded(true);
+    })();
+  }, []);
+
+  const persist = async (next) => {
+    setItems(next);
+    try {
+      await window.storage.set(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      flash("Couldn't save — storage may be full", 2500);
+    }
+  };
+
+  const persistStores = async (next) => {
+    setStores(next);
+    try {
+      await window.storage.set(STORES_KEY, JSON.stringify(next));
+    } catch {
+      flash("Couldn't save stores", 2500);
+    }
+  };
+
+  const ensureStore = (item) => {
+    if (stores.some((s) => s.name.toLowerCase() === item.store.toLowerCase())) return;
+    persistStores([
+      {
+        id: `store_${Date.now()}`,
+        name: item.store,
+        hood: item.hood || "",
+        addr: item.addr || "",
+        online: !!item.online,
+        url: item.url || "",
+        followed: false,
+      },
+      ...stores,
+    ]);
+  };
+
+  const addItem = (item) => {
+    persist([item, ...items]);
+    ensureStore(item);
+    setCapturing(false);
+    flash("Kept.");
+  };
+
+  /* Instant add: paste/share a link and it lands straight in the wishlist */
+  const quickAddFromLink = (raw) => {
+    const url = (raw || "").trim();
+    if (!url) return;
+    if (items.some((i) => i.online && i.url && i.url.trim() === url)) {
+      setQuickLink("");
+      flash("Already in your wishlist.");
+      return;
+    }
+    const name = domainFromUrl(url) || "Online";
+    const item = {
+      id: `item_${Date.now()}`,
+      photo: null,
+      store: name,
+      hood: "",
+      addr: "",
+      online: true,
+      url,
+      price: "",
+      note: "",
+      want: 2,
+      savedAt: new Date().toISOString(),
+      claimedBy: null,
+    };
+    persist([item, ...items]);
+    ensureStore(item);
+    setQuickLink("");
+    flash("Kept from link.");
+  };
+
+  /* Share target: opening the app with ?add=<link> (or ?url=/?text=) auto-adds it */
+  useEffect(() => {
+    if (!loaded) return;
+    try {
+      const params = new URLSearchParams(location.search);
+      const shared = params.get("add") || params.get("url") || params.get("text") || params.get("title");
+      if (shared) {
+        const match = shared.match(/https?:\/\/[^\s]+/);
+        quickAddFromLink(match ? match[0] : shared);
+        history.replaceState(null, "", location.pathname + location.hash);
+      }
+    } catch {
+      /* no share payload */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
+
+  const letGo = (id) => {
+    persist(items.filter((i) => i.id !== id));
+    setDetail(null);
+    flash("Released.");
+  };
+
+  const claim = (id) => {
+    persist(items.map((i) => (i.id === id ? { ...i, claimedBy: "a friend" } : i)));
+  };
+
+  const addStore = (data) => {
+    if (stores.some((s) => s.name.toLowerCase() === data.name.toLowerCase())) {
+      flash("Already tracking that.");
+      setAddingStore(false);
+      return;
+    }
+    persistStores([
+      { id: `store_${Date.now()}`, name: data.name, hood: data.hood || "", addr: data.addr || "", online: !!data.online, url: data.url || "", followed: true },
+      ...stores,
+    ]);
+    setAddingStore(false);
+    flash("Tracking.");
+  };
+
+  const toggleFollow = (store) => {
+    if (stores.some((s) => s.id === store.id)) {
+      persistStores(stores.map((s) => (s.id === store.id ? { ...s, followed: !s.followed } : s)));
+    } else {
+      // derived store (has items but not in registry yet) — start tracking it
+      persistStores([
+        { id: `store_${Date.now()}`, name: store.name, hood: store.hood || "", addr: store.addr || "", online: !!store.online, url: store.url || "", followed: true },
+        ...stores,
+      ]);
+    }
+  };
+
+  const shown = storeFilter ? items.filter((i) => i.store === storeFilter) : items;
+
+  /* stores tab list: registry stores + any store that has items, with counts */
+  const storeList = useMemo(() => {
+    const counts = {};
+    items.forEach((i) => { counts[i.store] = (counts[i.store] || 0) + 1; });
+    const reg = stores.map((s) => ({ ...s, count: counts[s.name] || 0 }));
+    const extraNames = Object.keys(counts).filter((n) => !stores.some((s) => s.name === n));
+    const extra = extraNames.map((n) => {
+      const it = items.find((i) => i.store === n) || {};
+      return { id: `store_derived_${n}`, name: n, hood: it.hood || "", addr: it.addr || "", online: !!it.online, url: it.url || "", followed: false, count: counts[n] };
+    });
+    return [...reg, ...extra].sort(
+      (a, b) => (b.followed - a.followed) || (b.count - a.count) || a.name.localeCompare(b.name)
+    );
+  }, [stores, items]);
+
+  const trackingCount = storeList.filter((s) => s.followed).length;
+
+  /* Active = stores that currently have items kept in the closet */
+  const activeStores = useMemo(
+    () => storeList.filter((s) => s.count > 0).sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name)),
+    [storeList]
+  );
+  /* Favorites = every store you're tracking */
+  const favoriteStores = useMemo(
+    () => storeList.filter((s) => s.followed).sort((a, b) => a.name.localeCompare(b.name)),
+    [storeList]
+  );
+
+  const tabStyle = (active) => ({
+    background: "none",
+    border: "none",
+    borderBottom: `1px solid ${active ? C.ink : "transparent"}`,
+    padding: "8px 2px",
+    fontFamily: "Karla, sans-serif",
+    fontSize: 11,
+    letterSpacing: "0.16em",
+    textTransform: "uppercase",
+    color: active ? C.ink : C.muted,
+    cursor: "pointer",
+  });
+
+  const openStore = (name) => {
+    setStoreFilter(name);
+    setView("closet");
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", background: C.bone, color: C.ink }}>
+      <style>{FONTS}</style>
+
+      {/* header */}
+      <header style={{ padding: "26px 20px 0", maxWidth: 560, margin: "0 auto" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+          <h1 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 500, fontSize: 26, letterSpacing: "0.04em", margin: 0 }}>
+            Kept
+          </h1>
+          <button
+            onClick={() => {
+              setGifterMode(!gifterMode);
+              setStoreFilter(null);
+              setView("closet");
+            }}
+            style={{
+              background: gifterMode ? C.loden : "none",
+              color: gifterMode ? C.bone : C.muted,
+              border: `1px solid ${gifterMode ? C.loden : C.line}`,
+              padding: "6px 12px",
+              fontFamily: "Karla, sans-serif",
+              fontSize: 9,
+              letterSpacing: "0.16em",
+              textTransform: "uppercase",
+              cursor: "pointer",
+            }}
+          >
+            {gifterMode ? "Exit gifter view" : "Preview shared link"}
+          </button>
+        </div>
+        <p style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 15, color: C.muted, margin: "2px 0 0" }}>
+          {gifterMode ? "What they're wanting — claim quietly, no spoilers." : "A closet for what you want."}
+        </p>
+
+        {!gifterMode && (
+          <nav style={{ display: "flex", gap: 22, marginTop: 18, borderBottom: `1px solid ${C.line}` }}>
+            <button style={tabStyle(view === "closet")} onClick={() => setView("closet")}>
+              Closet
+            </button>
+            <button style={tabStyle(view === "stores")} onClick={() => { setView("stores"); setStoreFilter(null); }}>
+              Stores{trackingCount ? ` · ${trackingCount}` : ""}
+            </button>
+          </nav>
+        )}
+      </header>
+
+      <main style={{ maxWidth: 560, margin: "0 auto", padding: "16px 20px 120px" }}>
+        {!loaded ? (
+          <p style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", color: C.muted, textAlign: "center", marginTop: 60 }}>
+            Opening the closet…
+          </p>
+        ) : gifterMode || view === "closet" ? (
+          <>
+            {!gifterMode && (
+              <QuickLinkBar value={quickLink} onChange={setQuickLink} onAdd={() => quickAddFromLink(quickLink)} />
+            )}
+            {items.length === 0 ? (
+            <div style={{ textAlign: "center", marginTop: 50 }}>
+              <h2 style={{ fontFamily: "Cormorant Garamond, serif", fontWeight: 400, fontSize: 30, margin: 0 }}>
+                Your closet is empty.
+              </h2>
+              <p style={{ fontFamily: "Karla, sans-serif", fontSize: 13, color: C.muted, lineHeight: 1.7, maxWidth: 300, margin: "12px auto 0" }}>
+                The next thing you love — in a store or online — keep it here instead of losing it in your camera roll or a hundred open tabs.
+              </p>
+            </div>
+          ) : (
+            <>
+              {storeFilter && (
+                <button
+                  onClick={() => setStoreFilter(null)}
+                  style={{
+                    marginBottom: 12,
+                    background: "none",
+                    border: `1px solid ${C.line}`,
+                    padding: "6px 12px",
+                    fontFamily: "Karla, sans-serif",
+                    fontSize: 10,
+                    letterSpacing: "0.14em",
+                    textTransform: "uppercase",
+                    color: C.ink,
+                    cursor: "pointer",
+                  }}
+                >
+                  {storeFilter} × clear
+                </button>
+              )}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+                {shown.map((item) => (
+                  <TagCard key={item.id} item={item} onOpen={setDetail} gifterMode={gifterMode} onClaim={claim} />
+                ))}
+              </div>
+            </>
+          )}
+          </>
+        ) : (
+          /* ---- Stores tab ---- */
+          <div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+              <Eyebrow color={C.ink}>Your stores</Eyebrow>
+              <button
+                onClick={() => setAddingStore((a) => !a)}
+                style={{
+                  background: "none",
+                  border: `1px solid ${C.line}`,
+                  padding: "6px 12px",
+                  fontFamily: "Karla, sans-serif",
+                  fontSize: 10,
+                  letterSpacing: "0.14em",
+                  textTransform: "uppercase",
+                  color: C.ink,
+                  cursor: "pointer",
+                }}
+              >
+                {addingStore ? "Close" : "+ Add store"}
+              </button>
+            </div>
+
+            {addingStore && (
+              <AddStoreForm onAdd={addStore} onCancel={() => setAddingStore(false)} />
+            )}
+
+            {/* Active — stores that currently have items in the closet */}
+            <div style={{ marginTop: 4 }}>
+              <Eyebrow color={C.ink}>Active · {activeStores.length}</Eyebrow>
+              <p style={{ fontFamily: "Karla, sans-serif", fontSize: 12, color: C.muted, lineHeight: 1.6, margin: "4px 0 2px" }}>
+                Stores you've kept something from. Tap one to see what's inside.
+              </p>
+              {activeStores.length === 0 ? (
+                <p style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 15, color: C.muted, padding: "8px 0" }}>
+                  Nothing kept yet — paste a link or tap Keep.
+                </p>
+              ) : (
+                activeStores.map((s) => (
+                  <StoreRow key={`active_${s.id}`} store={s} onOpen={openStore} onToggle={toggleFollow} />
+                ))
+              )}
+            </div>
+
+            {/* Favorites — every store you're tracking */}
+            <div style={{ marginTop: 30 }}>
+              <Eyebrow color={C.ink}>Favorites · {favoriteStores.length}</Eyebrow>
+              <p style={{ fontFamily: "Karla, sans-serif", fontSize: 12, color: C.muted, lineHeight: 1.6, margin: "4px 0 2px" }}>
+                Every store you're tracking, whether or not you've kept anything yet.
+              </p>
+              {favoriteStores.length === 0 ? (
+                <p style={{ fontFamily: "Cormorant Garamond, serif", fontStyle: "italic", fontSize: 15, color: C.muted, padding: "8px 0" }}>
+                  Tap Track on any store to favorite it.
+                </p>
+              ) : (
+                favoriteStores.map((s) => (
+                  <StoreRow key={`fav_${s.id}`} store={s} onOpen={openStore} onToggle={toggleFollow} />
+                ))
+              )}
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* keep button */}
+      {!gifterMode && (
+        <button
+          onClick={() => setCapturing(true)}
+          style={{
+            position: "fixed",
+            bottom: 26,
+            left: "50%",
+            transform: "translateX(-50%)",
+            padding: "16px 44px",
+            background: C.ink,
+            color: C.bone,
+            border: "none",
+            fontFamily: "Karla, sans-serif",
+            fontSize: 12,
+            letterSpacing: "0.2em",
+            textTransform: "uppercase",
+            cursor: "pointer",
+            boxShadow: "0 8px 24px rgba(27,26,22,0.25)",
+            zIndex: 40,
+          }}
+        >
+          Keep
+        </button>
+      )}
+
+      {/* toast */}
+      {toast && (
+        <div
+          style={{
+            position: "fixed",
+            bottom: 96,
+            left: "50%",
+            transform: "translateX(-50%)",
+            background: C.loden,
+            color: C.bone,
+            padding: "9px 20px",
+            fontFamily: "Cormorant Garamond, serif",
+            fontStyle: "italic",
+            fontSize: 16,
+            zIndex: 70,
+          }}
+        >
+          {toast}
+        </div>
+      )}
+
+      {capturing && <CaptureFlow stores={stores} onSave={addItem} onClose={() => setCapturing(false)} />}
+      <DetailModal item={detail} onClose={() => setDetail(null)} onLetGo={letGo} />
+    </div>
+  );
+}
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<KeptApp />);
+  </script>
+
+  <script>
+    // Compile the prototype with the CLASSIC JSX runtime (React.createElement),
+    // so no `import` statements are emitted, then run it.
+    try {
+      var __src = document.getElementById("app-src").textContent;
+      var __out = Babel.transform(__src, { presets: [["react", { runtime: "classic" }]] }).code;
+      (0, eval)(__out);
+    } catch (err) {
+      __showErr(err && err.stack ? err.stack : String(err));
+    }
+  </script>
+
+  <script>
+    // Register the service worker (offline shell + installable PWA + share target).
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", function () {
+        navigator.serviceWorker.register("./sw.js").catch(function () {
+          /* offline/install features unavailable — app still works online */
+        });
+      });
+    }
+  </script>
+</body>
+</html>

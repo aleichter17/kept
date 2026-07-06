@@ -1,0 +1,11 @@
+# OS / editor cruft
+.DS_Store
+Thumbs.db
+*.log
+
+# Local dev server config (harmless, but not needed on hosts)
+.claude/
+
+# Local host CLI state
+.netlify/
+.vercel/

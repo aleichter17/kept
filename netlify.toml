@@ -1,0 +1,17 @@
+# Netlify — static site, no build step. Serves the folder as-is.
+[build]
+  publish = "."
+  command = ""
+
+# Keep the service worker from being cached so updates roll out immediately,
+# and allow it to control the whole origin.
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache"
+    Service-Worker-Allowed = "/"
+
+[[headers]]
+  for = "/manifest.json"
+  [headers.values]
+    Content-Type = "application/manifest+json"
